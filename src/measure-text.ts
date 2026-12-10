@@ -1,4 +1,4 @@
-import widestLine from 'widest-line';
+import stringWidth from 'string-width';
 import SizedCache from './sized-cache.js';
 
 // Sized by UTF-16 code units of the text.
@@ -23,8 +23,21 @@ const measureText = (text: string): Output => {
 		return cachedDimensions;
 	}
 
-	const width = widestLine(text);
-	const height = text.split('\n').length;
+	let width = 0;
+	let height = 1;
+	let lineStart = 0;
+
+	for (
+		let lineEnd = text.indexOf('\n');
+		lineEnd !== -1;
+		lineEnd = text.indexOf('\n', lineEnd + 1)
+	) {
+		width = Math.max(width, stringWidth(text.slice(lineStart, lineEnd)));
+		height++;
+		lineStart = lineEnd + 1;
+	}
+
+	width = Math.max(width, stringWidth(text.slice(lineStart)));
 	const dimensions = {width, height};
 	cache.set(text, dimensions, text.length);
 

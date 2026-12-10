@@ -1,5 +1,6 @@
 import ansiEscapes from 'ansi-escapes';
 import cliCursor from 'cli-cursor';
+import stringWidth from 'string-width';
 import lineUpdate from './line-update.js';
 import type {OutputStream} from './stream.js';
 import {
@@ -36,6 +37,91 @@ const visibleLineCount = (lines: string[], text: string): number =>
 // Non-TTY streams have no rows (and some report 0), so the cursor is never clamped there.
 const getViewportRows = ({rows}: OutputStream): number =>
 	rows !== undefined && rows > 0 ? rows : Infinity;
+
+// A frame taller than the viewport keeps its changing top rows in scrollback,
+// where they cannot be edited. Diff only the rows the terminal can currently
+// see instead of clearing and rewriting the whole frame on every update.
+const buildViewportDiff = ({
+	previousOutput,
+	previousLines,
+	nextOutput,
+	nextLines,
+	viewportRows,
+	previousViewportRows,
+	columns,
+}: {
+	previousOutput: string;
+	previousLines: string[];
+	nextOutput: string;
+	nextLines: string[];
+	viewportRows: number;
+	previousViewportRows: number;
+	columns: number | undefined;
+}): string | undefined => {
+	const previousVisible = visibleLineCount(previousLines, previousOutput);
+	const nextVisible = visibleLineCount(nextLines, nextOutput);
+	const canWrapSoftly = (line: string): boolean =>
+		columns !== undefined &&
+		Number.isFinite(columns) &&
+		columns > 0 &&
+		stringWidth(line) > columns;
+
+	if (
+		previousViewportRows !== viewportRows ||
+		previousVisible <= viewportRows ||
+		nextVisible <= viewportRows ||
+		previousOutput.endsWith('\n') ||
+		nextOutput.endsWith('\n')
+	) {
+		return undefined;
+	}
+
+	const previousStart = previousVisible - viewportRows;
+	const nextStart = nextVisible - viewportRows;
+
+	// A line wider than the terminal occupies more than one physical row, so the
+	// logical line indices no longer match what is on screen.
+	for (let row = 0; row < viewportRows; row++) {
+		if (
+			canWrapSoftly(previousLines[previousStart + row]!) ||
+			canWrapSoftly(nextLines[nextStart + row]!)
+		) {
+			return undefined;
+		}
+	}
+
+	let currentRow = viewportRows - 1;
+	let result = '';
+
+	// Walk upwards only, so the cursor never leaves the rows that are visible.
+	for (let row = viewportRows - 1; row >= 0; row--) {
+		const previousLine = previousLines[previousStart + row]!;
+		const nextLine = nextLines[nextStart + row]!;
+
+		if (previousLine === nextLine) {
+			continue;
+		}
+
+		if (currentRow > row) {
+			result += ansiEscapes.cursorUp(currentRow - row);
+		}
+
+		currentRow = row;
+		result += ansiEscapes.cursorTo(0) + ansiEscapes.eraseEndLine + nextLine;
+	}
+
+	if (result === '') {
+		return '';
+	}
+
+	if (currentRow < viewportRows - 1) {
+		result += ansiEscapes.cursorDown(viewportRows - 1 - currentRow);
+	}
+
+	// Leave the frame's cursor on the last visible row, where a full-frame write
+	// puts it after printing the final line, instead of at the changed row.
+	return result + ansiEscapes.cursorTo(0);
+};
 
 const createStandard = (
 	stream: OutputStream,
@@ -100,17 +186,41 @@ const createStandard = (
 				}),
 			);
 		} else {
+			const previousText = previousOutput;
 			previousOutput = text;
 			const returnPrefix = buildReturnToBottomPrefix(
 				wasCursorShown,
 				previousLineCount,
 				previousCursorPosition,
 			);
-			// Rows above the viewport are in scrollback and can't be erased.
-			const eraseCount = Math.min(previousLineCount, getViewportRows(stream));
-			stream.write(
-				returnPrefix + ansiEscapes.eraseLines(eraseCount) + text + cursorSuffix,
-			);
+			const viewportRows = getViewportRows(stream);
+			const viewportDiff = buildViewportDiff({
+				previousOutput: previousText,
+				previousLines: previousText.split('\n'),
+				nextOutput: text,
+				nextLines: lines,
+				viewportRows,
+				previousViewportRows,
+				columns: stream.columns,
+			});
+
+			if (viewportDiff === undefined) {
+				// Rows above the viewport are in scrollback and can't be erased.
+				const eraseCount = Math.min(previousLineCount, viewportRows);
+				stream.write(
+					returnPrefix +
+						ansiEscapes.eraseLines(eraseCount) +
+						text +
+						cursorSuffix,
+				);
+			} else if (
+				viewportDiff !== '' ||
+				returnPrefix !== '' ||
+				cursorSuffix !== ''
+			) {
+				stream.write(returnPrefix + viewportDiff + cursorSuffix);
+			}
+
 			previousLineCount = lines.length;
 		}
 
@@ -277,6 +387,34 @@ const createIncremental = (
 		);
 
 		const viewportRows = getViewportRows(stream);
+		const viewportDiff = buildViewportDiff({
+			previousOutput,
+			previousLines,
+			nextOutput: text,
+			nextLines,
+			viewportRows,
+			previousViewportRows,
+			columns: stream.columns,
+		});
+
+		if (viewportDiff !== undefined) {
+			const cursorSuffix = buildCursorSuffix(
+				nextLines.length - 1,
+				activeCursor,
+				viewportRows,
+			);
+			if (viewportDiff !== '' || returnPrefix !== '' || cursorSuffix !== '') {
+				stream.write(returnPrefix + viewportDiff + cursorSuffix);
+			}
+
+			wasCursorShown = activeCursor !== undefined;
+			previousCursorPosition = activeCursor ? {...activeCursor} : undefined;
+			previousViewportRows = getViewportRows(stream);
+			previousOutput = text;
+			previousLines = nextLines;
+			return true;
+		}
+
 		// Diffing walks up `previousLines.length - 1` rows to the top of the previous frame. When that is past the top of the viewport, those rows are in scrollback, so erase what is visible and write the whole frame instead.
 		const isPreviousFrameAboveViewport = previousLines.length > viewportRows;
 
@@ -383,6 +521,7 @@ const createIncremental = (
 		previousLines = [];
 		previousCursorPosition = undefined;
 		wasCursorShown = false;
+		previousColumns = stream.columns;
 	};
 
 	render.done = () => {
@@ -397,6 +536,7 @@ const createIncremental = (
 		previousLines = [];
 		previousCursorPosition = undefined;
 		wasCursorShown = false;
+		previousColumns = stream.columns;
 
 		if (showCursor) {
 			return;
@@ -411,6 +551,7 @@ const createIncremental = (
 		previousLines = [];
 		previousCursorPosition = undefined;
 		wasCursorShown = false;
+		previousColumns = stream.columns;
 	};
 
 	render.sync = (text: string) => {

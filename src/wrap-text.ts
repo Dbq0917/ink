@@ -7,10 +7,23 @@ import {
 	tokenize,
 } from '@alcalzone/ansi-tokenize';
 import SizedCache from './sized-cache.js';
+import {isSelfContainedSgrLine, markRegex, sgrOnlyText} from './sgr.js';
 import {type Styles} from './styles.js';
 
 // Sized by UTF-16 code units of the key and the wrapped text.
 export const wrapTextCache = new SizedCache<string, string>(2 ** 20);
+
+// When every line closes its own styles, wrapping each line separately gives
+// the same result as wrapping the block, while letting unchanged lines hit the
+// cache instead of re-wrapping the whole block on every frame.
+const getIndependentLines = (text: string): string[] | undefined => {
+	if (!text.includes('\n') || markRegex.test(text) || !sgrOnlyText.test(text)) {
+		return undefined;
+	}
+
+	const lines = text.split('\n');
+	return lines.every(line => isSelfContainedSgrLine(line)) ? lines : undefined;
+};
 
 const wrapText = (
 	text: string,
@@ -40,16 +53,22 @@ const wrapText = (
 	let wrappedText = text;
 
 	if (wrapType === 'wrap') {
-		wrappedText = wrapAnsi(text, maxWidth, {
-			trim: false,
-			hard: true,
-		});
+		const lines = getIndependentLines(text);
+		wrappedText = lines
+			? lines.map(line => wrapText(line, maxWidth, wrapType)).join('\n')
+			: wrapAnsi(text, maxWidth, {
+					trim: false,
+					hard: true,
+				});
 	} else if (wrapType === 'hard') {
-		wrappedText = wrapAnsi(text, maxWidth, {
-			trim: false,
-			hard: true,
-			wordWrap: false,
-		});
+		const lines = getIndependentLines(text);
+		wrappedText = lines
+			? lines.map(line => wrapText(line, maxWidth, wrapType)).join('\n')
+			: wrapAnsi(text, maxWidth, {
+					trim: false,
+					hard: true,
+					wordWrap: false,
+				});
 	} else if (wrapType!.startsWith('truncate')) {
 		let position: 'end' | 'middle' | 'start' = 'end';
 

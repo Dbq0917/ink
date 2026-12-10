@@ -1,4 +1,5 @@
 import {hasAnsiControlCharacters, tokenizeAnsi} from './ansi-tokenizer.js';
+import {markRegex, sgrOnlyTextWithTabs} from './sgr.js';
 
 const sgrParametersRegex = /^[\d:;]*$/;
 // ESC, CAN, SUB or a C1 control inside the parameters or URI ends the OSC in the terminal, so whatever follows would run as its own escape sequence. The other C0 controls and DEL do not end it, but Ink counts a line feed in the URI as a row, a tab in it is expanded into spaces, `wrap-ansi` wraps through a hyperlink that contains any other of them, and the incremental writer splits the frame at a line feed inside it. So a hyperlink with any control character in its parameters or URI is dropped and its text is kept.
@@ -9,7 +10,9 @@ const hyperlinkRegex =
 // Terminals print nothing for C0 controls and DEL, so strip them; tabs and newlines carry layout. ESC and C1 never reach text tokens, the tokenizer owns them.
 const controlCharactersRegex = /(?![\t\n])\p{Control}/gu;
 const leadingMarksRegex = /^\p{Mark}+/u;
-
+// Text made only of printable characters, tabs, newlines and well-formed SGR
+// sequences already has the shape this function produces. Tables and logs use
+// this form heavily, so skip tokenizing them on every frame.
 // @alcalzone/ansi-tokenize only accepts `[0-9;]` SGR parameters and renders anything else as visible cells, so colon sub-parameters are rewritten before layout.
 // 256-color and truecolor forms map losslessly to the semicolon form, underline styles (`4:n`) degrade to plain underline, everything else (underline color `58:...`, malformed color forms) is dropped.
 const normalizeParameter = (parameter: string): string | undefined => {
@@ -50,6 +53,10 @@ const normalizeParameter = (parameter: string): string | undefined => {
 // Stripped: cursor movement, screen clearing, and other control sequences.
 // Combining marks share their base character's cell, so SGR sequences and hyperlinks are deferred until after the marks. Otherwise ANSI tokenization reads the marks as part of the escape sequence, or as a character of their own that takes up a cell.
 const sanitizeAnsi = (text: string): string => {
+	if (!markRegex.test(text) && sgrOnlyTextWithTabs.test(text)) {
+		return text;
+	}
+
 	if (!hasAnsiControlCharacters(text)) {
 		return text.replaceAll(controlCharactersRegex, '');
 	}

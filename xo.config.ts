@@ -3,7 +3,8 @@ import {type FlatXoConfig} from 'xo';
 
 const xoConfig: FlatXoConfig = [
 	{
-		ignores: ['src/parse-keypress.ts'],
+		// `artifacts` holds task-runner metadata, not project source.
+		ignores: ['src/parse-keypress.ts', 'artifacts/**'],
 	},
 	...eslintConfigXoReact({prettier: true}),
 	{

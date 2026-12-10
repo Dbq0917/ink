@@ -63,7 +63,6 @@
 		"string-width": "^8.3.0",
 		"terminal-size": "^4.0.1",
 		"type-fest": "^5.10.0",
-		"widest-line": "^6.0.0",
 		"wrap-ansi": "^10.0.2",
 		"yoga-layout": "~3.2.1"
 	},

@@ -9,6 +9,7 @@ import {
 import measureText from './measure-text.js';
 import {type OutputTransformer} from './render-node-to-output.js';
 import sanitizeAnsi, {normalizeC1Controls} from './sanitize-ansi.js';
+import {isSelfContainedSgrLine, markRegex, sgrOnlyText} from './sgr.js';
 import SizedCache from './sized-cache.js';
 
 const isSameStyle = (
@@ -144,11 +145,27 @@ const countLines = (text: string): number => {
 	return count;
 };
 
+const plainStyles: StyledChar['styles'] = [];
+const plainCharacters: StyledChar[] = Array.from({length: 0x7f}, (_, code) => ({
+	type: 'char',
+	value: String.fromCodePoint(code),
+	fullWidth: false,
+	styles: plainStyles,
+}));
+// Printable ASCII and line feeds are by far the most common frame text. They
+// need no grapheme segmentation or style reduction.
+const plainText = /^[\n\u{20}-\u{7E}]*$/u;
+
 // Prevent style chars from taking up a cell.
-const parseStyledChars = (text: string): StyledChar[] =>
-	styledCharsFromTokens(tokenize(text)).filter(
+const parseStyledChars = (text: string): StyledChar[] => {
+	if (plainText.test(text)) {
+		return Array.from(text, value => plainCharacters[value.codePointAt(0)!]!);
+	}
+
+	return styledCharsFromTokens(tokenize(text)).filter(
 		character => !/^\p{Default_Ignorable_Code_Point}+$/u.test(character.value),
 	);
+};
 
 // A styled character object is about 140 bytes and a UTF-16 code unit of its cache key is 2.
 const styledCharSizeInCodeUnits = 140 / 2;
@@ -165,20 +182,34 @@ class OutputCaches {
 	getLines(text: string): string[] {
 		let cached = this.lines.get(text);
 		if (cached === undefined) {
-			// Carry styles across newlines, but only keep the first.
-			const characters = text.includes('\n')
-				? parseStyledChars(text)
-				: this.getStyledChars(text);
-			const characterLines: StyledChar[][] = [[]];
-			for (const character of characters) {
-				if (character.value === '\n') {
-					characterLines.push([]);
-				} else {
-					characterLines.at(-1)!.push(character);
+			if (
+				text.includes('\n') &&
+				!markRegex.test(text) &&
+				sgrOnlyText.test(text)
+			) {
+				const plainLines = text.split('\n');
+				if (plainLines.every(line => isSelfContainedSgrLine(line))) {
+					cached = plainLines;
 				}
 			}
 
-			cached = characterLines.map(line => styledCharsToString(line));
+			if (cached === undefined) {
+				// Carry styles across newlines, but only keep the first.
+				const characters = text.includes('\n')
+					? parseStyledChars(text)
+					: this.getStyledChars(text);
+				const characterLines: StyledChar[][] = [[]];
+				for (const character of characters) {
+					if (character.value === '\n') {
+						characterLines.push([]);
+					} else {
+						characterLines.at(-1)!.push(character);
+					}
+				}
+
+				cached = characterLines.map(line => styledCharsToString(line));
+			}
+
 			// Include styles and hyperlinks reopened on each line.
 			this.lines.set(
 				text,
@@ -190,7 +221,11 @@ class OutputCaches {
 		return cached;
 	}
 
-	getSanitizedLine(line: string): string {
+	getSanitizedLine(line: string, canCache = true): string {
+		if (!canCache) {
+			return normalizeC1Controls(sanitizeAnsi(line));
+		}
+
 		let cached = this.sanitizedLines.get(line);
 		if (cached === undefined) {
 			cached = normalizeC1Controls(sanitizeAnsi(line));
@@ -246,6 +281,10 @@ const sharedCaches = new OutputCaches();
 export default class Output {
 	private readonly operations: Operation[] = [];
 	private readonly caches: OutputCaches = sharedCaches;
+	// Most writes cover a row from column zero exactly once. Keep their serialized
+	// line instead of materializing every cell just to serialize it again.
+	private readonly directRows: Array<string | undefined>;
+	private readonly cellRows: Array<StyledChar[] | undefined>;
 
 	width: number;
 	height: number;
@@ -255,10 +294,64 @@ export default class Output {
 
 		this.width = width;
 		this.height = height;
+		this.directRows = Array.from({length: height});
+		this.cellRows = Array.from({length: height});
+	}
+
+	private writeCharacters(
+		currentLine: StyledChar[],
+		x: number,
+		characters: StyledChar[],
+	): void {
+		let offsetX = x;
+
+		// Wide characters (e.g. CJK) occupy two cells: a leading
+		// cell with the character and a trailing placeholder with
+		// value ''. When an overlapping write lands in the middle
+		// of a wide character, the boundary cells need cleanup so
+		// the terminal never renders a half-visible wide character.
+		// Preserve the styles of cells outside the overlapping write.
+		if (
+			currentLine[offsetX]?.value === '' &&
+			offsetX > 0 &&
+			this.caches.getStringWidth(currentLine[offsetX - 1]?.value ?? '') > 1
+		) {
+			currentLine[offsetX - 1] = blankCell(currentLine[offsetX - 1]!);
+		}
+
+		for (const character of characters) {
+			currentLine[offsetX] = character;
+
+			// Determine printed width using string-width to align with measurement
+			const {value} = character;
+			const characterWidth =
+				value.length === 1 && value >= ' ' && value <= '~'
+					? 1
+					: Math.max(1, this.caches.getStringWidth(value));
+
+			// For multi-column characters, clear following cells to avoid stray spaces/artifacts
+			if (characterWidth > 1) {
+				for (let offset = 1; offset < characterWidth; offset++) {
+					currentLine[offsetX + offset] = {
+						type: 'char',
+						// Preserve visible cells when the leading cell is outside the output.
+						value: offsetX < 0 ? ' ' : '',
+						fullWidth: false,
+						styles: character.styles,
+					};
+				}
+			}
+
+			offsetX += characterWidth;
+		}
+
+		if (currentLine[offsetX]?.value === '') {
+			currentLine[offsetX] = blankCell(currentLine[offsetX]!);
+		}
 	}
 
 	private applyWriteOperation(
-		output: StyledChar[][],
+		output: Array<StyledChar[] | undefined>,
 		operation: WriteOperation,
 		clip: Clip | undefined,
 	): void {
@@ -277,8 +370,45 @@ export default class Output {
 			return;
 		}
 
+		// Plain ASCII frames need no tokenization or style bookkeeping. This is
+		// the common case for tables and logs, and keeps their rows off the heap.
+		if (
+			clip === undefined &&
+			transformers.length === 0 &&
+			plainText.test(text)
+		) {
+			const plainLines = text.split('\n');
+			let isDirect = true;
+
+			for (const [index, line] of plainLines.entries()) {
+				const rowIndex = y + index;
+				if (rowIndex < 0 || rowIndex >= this.height) {
+					continue;
+				}
+
+				if (
+					x !== 0 ||
+					this.directRows[rowIndex] !== undefined ||
+					this.cellRows[rowIndex] !== undefined
+				) {
+					isDirect = false;
+					break;
+				}
+
+				this.directRows[rowIndex] = line;
+			}
+
+			if (isDirect) {
+				return;
+			}
+		}
+
 		// Preserve styles across explicit newlines before clipping individual rows.
 		let lines = this.caches.getLines(text);
+		// Lines split out of a large block are V8 sliced strings. Caching one
+		// small line would retain the whole block, so only cache transformed
+		// lines that came from a small, standalone text node.
+		const canCacheSanitizedLines = text.length <= 1024;
 
 		if (clip) {
 			const shouldClipHorizontally =
@@ -325,12 +455,14 @@ export default class Output {
 		}
 
 		for (let [index, line] of lines.entries()) {
-			const currentLine = output[y + index];
+			const rowIndex = y + index;
 
 			// Lines above or below the output area have no corresponding pre-initialized row.
-			if (!currentLine) {
+			if (rowIndex < 0 || rowIndex >= this.height) {
 				continue;
 			}
+
+			const currentLine = output[rowIndex];
 
 			for (const transformer of transformers) {
 				line = transformer(line, index + y - operation.y);
@@ -338,7 +470,18 @@ export default class Output {
 
 			// `squashTextNodes` sanitizes the output of child transforms, but this node's own transform runs here, after that.
 			if (transformers.length > 0) {
-				line = this.caches.getSanitizedLine(line);
+				line = this.caches.getSanitizedLine(line, canCacheSanitizedLines);
+			}
+
+			if (
+				clip === undefined &&
+				x === 0 &&
+				!currentLine &&
+				sgrOnlyText.test(line) &&
+				this.directRows[rowIndex] === undefined
+			) {
+				this.directRows[rowIndex] = line;
+				continue;
 			}
 
 			const characters = this.caches.getStyledChars(line);
@@ -348,50 +491,24 @@ export default class Output {
 				continue;
 			}
 
-			let offsetX = x;
+			let writableLine = currentLine;
+			if (!writableLine) {
+				writableLine = Array.from({length: this.width}, () => emptyCell);
 
-			// Wide characters (e.g. CJK) occupy two cells: a leading
-			// cell with the character and a trailing placeholder with
-			// value ''. When an overlapping write lands in the middle
-			// of a wide character, the boundary cells need cleanup so
-			// the terminal never renders a half-visible wide character.
-			// Preserve the styles of cells outside the overlapping write.
-			if (
-				currentLine[offsetX]?.value === '' &&
-				offsetX > 0 &&
-				this.caches.getStringWidth(currentLine[offsetX - 1]?.value ?? '') > 1
-			) {
-				currentLine[offsetX - 1] = blankCell(currentLine[offsetX - 1]!);
-			}
-
-			for (const character of characters) {
-				currentLine[offsetX] = character;
-
-				// Determine printed width using string-width to align with measurement
-				const characterWidth = Math.max(
-					1,
-					this.caches.getStringWidth(character.value),
-				);
-
-				// For multi-column characters, clear following cells to avoid stray spaces/artifacts
-				if (characterWidth > 1) {
-					for (let offset = 1; offset < characterWidth; offset++) {
-						currentLine[offsetX + offset] = {
-							type: 'char',
-							// Preserve visible cells when the leading cell is outside the output.
-							value: offsetX < 0 ? ' ' : '',
-							fullWidth: false,
-							styles: character.styles,
-						};
-					}
+				const directLine = this.directRows[rowIndex];
+				if (directLine !== undefined) {
+					this.writeCharacters(
+						writableLine,
+						0,
+						this.caches.getStyledChars(directLine),
+					);
+					this.directRows[rowIndex] = undefined;
 				}
 
-				offsetX += characterWidth;
+				this.cellRows[rowIndex] = writableLine;
 			}
 
-			if (currentLine[offsetX]?.value === '') {
-				currentLine[offsetX] = blankCell(currentLine[offsetX]!);
-			}
+			this.writeCharacters(writableLine, x, characters);
 		}
 	}
 
@@ -463,19 +580,6 @@ export default class Output {
 	}
 
 	get(): {output: string; height: number} {
-		// Initialize output array with a specific set of rows, so that margin/padding at the bottom is preserved
-		const output: StyledChar[][] = [];
-
-		// Cells are replaced, never mutated, so every row can share one blank cell.
-		const blankRow: StyledChar[] = Array.from(
-			{length: this.width},
-			() => emptyCell,
-		);
-
-		for (let y = 0; y < this.height; y++) {
-			output.push([...blankRow]);
-		}
-
 		const clips: Clip[] = [];
 
 		for (const operation of this.operations) {
@@ -485,20 +589,24 @@ export default class Output {
 			} else if (operation.type === 'unclip') {
 				clips.pop();
 			} else {
-				this.applyWriteOperation(output, operation, clips.at(-1));
+				this.applyWriteOperation(this.cellRows, operation, clips.at(-1));
 			}
 		}
 
-		const generatedOutput = output
-			.map(line =>
-				// Holes are skipped, see https://github.com/vadimdemedes/ink/pull/564#issuecomment-1637022742
-				styledCharsToString(line).trimEnd(),
-			)
+		// Holes are skipped, see https://github.com/vadimdemedes/ink/pull/564#issuecomment-1637022742
+		const generatedOutput = this.cellRows
+			.map((line, index) => {
+				const rendered = line
+					? styledCharsToString(line)
+					: (this.directRows[index] ?? '');
+
+				return rendered.trimEnd();
+			})
 			.join('\n');
 
 		return {
 			output: generatedOutput,
-			height: output.length,
+			height: this.height,
 		};
 	}
 }

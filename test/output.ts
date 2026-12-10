@@ -179,6 +179,23 @@ test('a screen of rows with a color per cell reuses its tokenization on the next
 	);
 });
 
+test('self-contained SGR lines are split without tokenizing the whole block', (t: TestContext) => {
+	const text = Array.from(
+		{length: 200},
+		(_, row) => `\u{1B}[3${row % 7}mrow ${row}\u{1B}[39m`,
+	).join('\n');
+	const output = new Output({width: 20, height: 200});
+	const segment = t.mock.method(Intl.Segmenter.prototype, 'segment');
+
+	output.write(0, 0, text, {transformers: []});
+
+	t.assert.strictEqual(output.get().output, text);
+	t.assert.strictEqual(
+		segment.mock.calls.some(call => call.arguments[0] === text),
+		false,
+	);
+});
+
 // Zero-width characters at the clip edges are dropped. The cell writer gives each one a column, so keeping them would push text that fills the clip exactly past its edge.
 for (const text of ['\u{301}abc', 'abc\u{7}', '\u{7}abc\u{7}']) {
 	test(`text that fills the clip exactly stays inside it: ${JSON.stringify(text)}`, (t: TestContext) => {

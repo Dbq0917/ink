@@ -831,17 +831,25 @@ test('incremental example keeps its selection visible after resize', async (t: T
 		await ps.waitForExit();
 	});
 
-	await ps.waitForOutput('Selected: Server Authentication');
+	await ps.waitForOutput('> Server Authentication');
 	ps.write('\u{1B}[A');
-	await ps.waitForOutput('Selected: Recommendation Engine');
+	await ps.waitForOutput('> Recommendation Engine');
 	ps.output = '';
 	ps.resize(100, 30);
-	await ps.waitForOutput('System Services Monitor (10 of 30 services)');
-	await ps.waitForOutput('Selected: WebSocket Connection Manager');
+	await ps.waitForOutput('System Services Monitor (3 of 30 services)');
+
+	// The frame is bounded to the resized viewport, so the fixed header and the
+	// services monitor stay on screen instead of the bottom rows scrolling away.
+	t.assert.ok(stripAnsi(ps.output).includes('Incremental Rendering Demo'));
+	t.assert.ok(
+		stripAnsi(ps.output).includes('System Services Monitor (3 of 30 services)'),
+	);
 
 	ps.output = '';
 	ps.write('\u{1B}[B');
-	await ps.waitForOutput('Selected: Server Authentication');
+	// The selection was clamped to the last visible service when the viewport
+	// shrank, so moving down wraps back to the first service.
+	await ps.waitForOutput('> Server Authentication');
 	t.assert.ok(stripAnsi(ps.output).includes('> Server Authentication'));
 });
 
@@ -860,10 +868,10 @@ test('incremental example grows its logs after terminal resize', async (t: TestC
 		await ps.waitForExit();
 	});
 
-	await ps.waitForOutput('Worker-3');
-	t.assert.strictEqual(stripAnsi(ps.output).includes('Worker-12'), false);
+	await ps.waitForOutput('Worker-0');
+	t.assert.strictEqual(stripAnsi(ps.output).includes('Worker-3'), false);
 	ps.output = '';
-	ps.resize(100, 60);
+	ps.resize(100, 80);
 	await ps.waitForOutput('System Services Monitor (30 of 30 services)');
 	await ps.waitForOutput('Worker-12');
 	t.assert.ok(stripAnsi(ps.output).includes('Worker-12'));
@@ -1391,15 +1399,20 @@ test('#450 control: rows - 1 rerenders should avoid a full clear', async (t: Tes
 	);
 });
 
-test('#935: overflowing rerenders must not erase terminal scrollback', async (t: TestContext) => {
+test('#935: overflowing rerenders stay within the viewport without clearing scrollback', async (t: TestContext) => {
 	const rows = 6;
 	const output = await runIssue450Fixture('issue-935-overflow-rerender', rows);
-	const {fullClearCount} = getIssue450ControlSequenceCounts(output);
+	const {fullClearCount: totalFullClearCount} =
+		getIssue450ControlSequenceCounts(output);
 
 	assertIssue450DynamicFrameOutput(t, output);
+	// The live frame is clipped to the viewport and diffed in place, so repeated
+	// overflowing rerenders no longer pay for a full clear or push rows into
+	// scrollback on every frame. The only remaining full clear is the one-shot
+	// fullscreen teardown when the app unmounts.
 	t.assert.ok(
-		fullClearCount >= 2,
-		`Expected a full clear per overflowing rerender, received ${fullClearCount}`,
+		totalFullClearCount <= 1,
+		`Expected no per-render full clear, got ${totalFullClearCount}`,
 	);
 
 	// The fallback may only clear the viewport. CSI 3J erases the terminal's

@@ -125,8 +125,15 @@ function App({
 	const readableListenerRef = useRef<(() => void) | undefined>(undefined);
 	const inputParserRef = useRef(createInputParser());
 	const pendingInputFlushRef = useRef<NodeJS.Timeout | undefined>(undefined);
-	// Small delay to let chunked escape sequences complete before flushing as literal input.
-	const pendingInputFlushDelayMilliseconds = 20;
+	// A control introducer (`ESC[`/`ESC O`) means the rest of a function-key
+	// sequence may still be in flight across reads, so wait noticeably longer
+	// for the remaining bytes. Flushing the fragment as text would leak key
+	// bytes such as `[A` into text inputs; on timeout it is dropped instead.
+	// The same window covers a lone ESC: its next byte (if any) decides whether
+	// it is the Escape key or the start of a split control sequence, so judging
+	// it earlier would misread slow chunks. Typed text never starts with ESC, so
+	// waiting here only delays the Escape key itself, never real characters.
+	const pendingInputFlushDelayMilliseconds = 120;
 
 	const clearPendingInputFlush = useCallback((): void => {
 		if (!pendingInputFlushRef.current) {
@@ -316,8 +323,14 @@ function App({
 		clearPendingInputFlush();
 		pendingInputFlushRef.current = setTimeout(() => {
 			pendingInputFlushRef.current = undefined;
-			const pendingEscape = inputParserRef.current.flushPendingEscape();
-			if (pendingEscape === undefined || pendingEscape === '') {
+			const parserNow = inputParserRef.current;
+			const isBareEscape = parserNow.isPendingBareEscape();
+			const pendingEscape = parserNow.flushPendingEscape();
+			if (
+				pendingEscape === undefined ||
+				pendingEscape === '' ||
+				!isBareEscape
+			) {
 				return;
 			}
 
@@ -348,7 +361,11 @@ function App({
 				// Keep paste on a separate channel from `useInput` so key handlers
 				// don't need to branch on mixed key-vs-paste event shapes.
 				if (eventEmitterRef.current.listenerCount('paste') === 0) {
-					emitInput(event.paste);
+					// No `usePaste` owns the content, so deliver it verbatim as
+					// text input. A dedicated event keeps `useInput` from running
+					// key parsing and ESC stripping over pasted bytes, which must
+					// reach the app exactly as they were pasted.
+					eventEmitterRef.current.emit('input-paste', event.paste);
 					return;
 				}
 

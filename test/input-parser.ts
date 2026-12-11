@@ -195,6 +195,25 @@ test('keeps pending plain escape and can flush it', (t: TestContext) => {
 	t.assert.strictEqual(parser.hasPendingEscape(), false);
 });
 
+test('isPendingBareEscape distinguishes a lone ESC from a control prefix', (t: TestContext) => {
+	const parser = createInputParser();
+
+	t.assert.deepStrictEqual(parser.push('\u{1B}'), []);
+	t.assert.ok(parser.isPendingBareEscape());
+
+	t.assert.deepStrictEqual(parser.push('['), []);
+	t.assert.ok(parser.hasPendingEscape());
+	t.assert.strictEqual(parser.isPendingBareEscape(), false);
+
+	parser.reset();
+	t.assert.deepStrictEqual(parser.push('\u{1B}\u{1B}'), []);
+	t.assert.ok(parser.isPendingBareEscape());
+
+	parser.reset();
+	t.assert.deepStrictEqual(parser.push('\u{1B}O'), []);
+	t.assert.strictEqual(parser.isPendingBareEscape(), false);
+});
+
 test('flushes pending CSI prefix as literal input', (t: TestContext) => {
 	const parser = createInputParser();
 

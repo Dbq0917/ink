@@ -764,7 +764,9 @@ test('kitty protocol - auto detection timeout preserves query prefix without dig
 	app.stdin.push('\u{1B}[?');
 	await delay(250);
 	t.assert.strictEqual(app.writtenStrings.includes('\u{1B}[>1u'), false);
-	t.assert.deepStrictEqual(app.inputs, ['[?']);
+	// A timed-out, incomplete control prefix is not printable text and must not
+	// leak its residual bytes into the input handler.
+	t.assert.deepStrictEqual(app.inputs, []);
 });
 
 test('kitty protocol - auto detection does not treat query response without digits as a response', async (t: TestContext) => {

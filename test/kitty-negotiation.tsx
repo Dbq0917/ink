@@ -188,7 +188,9 @@ test('pasted query responses remain input and do not enable the protocol', async
 	});
 	stdin.push('\u{1B}[200~\u{1B}[?0u\u{1B}[201~');
 	await delay(30);
-	t.assert.deepStrictEqual(inputs, ['[?0u']);
+	// Pasted text is delivered verbatim, including its ESC byte, since it is
+	// real user input rather than a key event.
+	t.assert.deepStrictEqual(inputs, ['\u{1B}[?0u']);
 	t.assert.strictEqual(stdout.getWrites().includes('\u{1B}[>1u'), false);
 });
 

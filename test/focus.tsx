@@ -246,7 +246,7 @@ test('unfocus active component on Esc', async (t: TestContext) => {
 	await delay(50);
 	t.assert.strictEqual(stdout.get(), ['First ✔', 'Second', 'Third'].join('\n'));
 	emitReadable(stdin, '\u{1B}');
-	await delay(50);
+	await delay(150);
 	t.assert.strictEqual(
 		(stdout.write as any).lastCall.args[0],
 		['First', 'Second', 'Third'].join('\n'),
@@ -819,7 +819,7 @@ test('activeId resets to undefined on Esc', async (t: TestContext) => {
 	t.assert.strictEqual(capturedActiveId, 'first');
 
 	emitReadable(stdin, '\u{1B}');
-	await delay(50);
+	await delay(150);
 	t.assert.strictEqual(capturedActiveId, undefined);
 });
 

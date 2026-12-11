@@ -59,19 +59,20 @@ function IncrementalRendering() {
 	const {exit} = useApp();
 	const {rows: terminalHeight} = useWindowSize();
 
-	// Calculate available space for dynamic content
-	// Header box: ~9 lines (border + content)
-	// Logs box: variable (border + title + log lines)
-	// Services box: variable (border + title + services)
-	// Footer box: ~3 lines
-	// Margins: ~3 lines
-	// Total fixed: ~15 lines, so available = terminalHeight - 15
-	const availableLines = Math.max(terminalHeight - 15, 10);
+	// Measured, wrapping-independent overhead in rows:
+	// header box (2 borders + 2 vertical padding + 6 text rows) = 10
+	// logs box (top margin 1 + 2 borders + 2 padding + 1 title) = 6 + its lines
+	// services box (top margin 1 + 2 borders + 2 padding + 1 title) = 6 + its lines
+	// footer box (top margin 1 + 2 borders + 1 text row) = 4
+	const fixedOverhead = 10 + 6 + 6 + 4;
+	const budget = Math.max(terminalHeight - fixedOverhead, 0);
 
-	// Split available space: ~30% for logs, ~70% for services
-	const logLineCount = Math.max(Math.floor(availableLines * 0.3), 3);
+	// Service descriptions are truncated to one line below, so each service is
+	// exactly one row and the whole frame never exceeds the viewport. Give a
+	// small share to logs and the remainder to services.
+	const logLineCount = Math.max(Math.floor(budget * 0.25), 1);
 	const serviceCount = Math.min(
-		Math.max(Math.floor(availableLines * 0.7), 5),
+		Math.max(budget - logLineCount, 1),
 		rows.length,
 	);
 
@@ -239,7 +240,11 @@ function IncrementalRendering() {
 				{rows.slice(0, serviceCount).map((row, index) => {
 					const isSelected = index === selectedIndex;
 					return (
-						<Text key={row} color={isSelected ? 'blue' : 'white'}>
+						<Text
+							key={row}
+							color={isSelected ? 'blue' : 'white'}
+							wrap="truncate-end"
+						>
 							{isSelected ? '> ' : '  '}
 							{row}
 						</Text>

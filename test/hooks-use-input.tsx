@@ -156,18 +156,39 @@ test('useInput - handle meta + backspace (0x7F)', async (t: TestContext) => {
 	t.assert.ok(ps.output.includes('exited'));
 });
 
-test('useInput - flushes ESC[ prefix as literal input', async (t: TestContext) => {
+test('useInput - drops a flushed incomplete ESC[ prefix instead of typing "["', async (t: TestContext) => {
 	const ps = term('use-input', ['escapeBracketPrefix']);
 	ps.write('\u{1B}[');
 	await ps.waitForExit();
 	t.assert.ok(ps.output.includes('exited'));
 });
 
-test('useInput - handle meta + O with pending flush', async (t: TestContext) => {
+test('useInput - drops a flushed incomplete ESC O SS3 prefix', async (t: TestContext) => {
 	const ps = term('use-input', ['metaUpperO']);
 	ps.write('\u{1B}O');
 	await ps.waitForExit();
 	t.assert.ok(ps.output.includes('exited'));
+});
+
+test('useInput - arrow split across the flush window never types [A', async (t: TestContext) => {
+	const ps = term('use-input', ['splitArrowAcrossFlush']);
+
+	// The ESC byte and its `[A` suffix arrive in two reads, split across a
+	// delay inside the control-sequence reassembly window, so the two reads
+	// reconcile into one up arrow instead of an Escape plus literal text.
+	ps.write('\u{1B}');
+	setTimeout(() => {
+		ps.write('[A');
+	}, 40);
+
+	// A second, quickly reassembled arrow must still work normally.
+	setTimeout(() => {
+		ps.write('\u{1B}[A');
+	}, 200);
+
+	await ps.waitForExit();
+	t.assert.ok(ps.output.includes('exited'));
+	t.assert.ok(!ps.output.includes('[A'));
 });
 
 test('useInput - handle tab', async (t: TestContext) => {
@@ -368,7 +389,7 @@ test('useInput - meta + escape delivers empty input like plain escape', async (t
 		await act(async () => {
 			emitReadable(stdin, sequence);
 			// Fire the pending escape flush timer so it delivers the lone escape key.
-			await clock.tickAsync(20);
+			await clock.tickAsync(120);
 		});
 	}
 

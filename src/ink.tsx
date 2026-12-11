@@ -75,6 +75,34 @@ const wasFrameCutOff = ({
 	previousViewportRows: number;
 }): boolean => isAlternateScreen && previousOutputHeight > previousViewportRows;
 
+// A frame taller than the viewport cannot be diffed in place: walking the cursor
+// above the top row scrolls the terminal, so each repaint pushes the whole frame
+// into scrollback and falls back to a full clear. Bounding the interactive frame
+// to the visible rows keeps every paint inside the screen, which makes the
+// incremental erase line up and stops scrollback growth. The top rows are kept
+// so a fixed header or input row stays visible while the lower (result) rows are
+// what an app scrolls through. Each rendered line already carries its own
+// complete ANSI state, so dropping whole lines is safe.
+const clipOutputToViewport = (
+	output: string,
+	outputHeight: number,
+	viewportRows: number,
+): {readonly output: string; readonly outputHeight: number} => {
+	if (!(outputHeight > viewportRows) || viewportRows <= 0) {
+		return {output, outputHeight};
+	}
+
+	const lines = output.split('\n');
+	// Keep the top of the frame: a fixed header or input row must stay visible,
+	// while the lower (result) rows are the scrollable part the app manages.
+	const clippedLines = lines.slice(0, viewportRows);
+
+	return {
+		output: clippedLines.join('\n'),
+		outputHeight: viewportRows,
+	};
+};
+
 const shouldClearTerminalForFrame = ({
 	isStdoutTty,
 	isAlternateScreen,
@@ -975,6 +1003,22 @@ export default class Ink {
 		const viewportRows = isStdoutTty
 			? getWindowSize(this.options.stdout).rows
 			: 24;
+		// Keep the live frame within the screen on a real TTY so repaints never
+		// scroll the terminal or need a full clear. Non-TTY keeps every row.
+		// A frame with an explicit cursor position may intentionally grow a row
+		// past the bottom (the cursor needs its own cell), so leave it to the
+		// cursor-aware clear path instead of clipping its content.
+		if (
+			isStdoutTty &&
+			!hasStaticOutput &&
+			!this.hasRenderedStaticOutput &&
+			this.cursorPosition === undefined
+		) {
+			const clipped = clipOutputToViewport(output, outputHeight, viewportRows);
+			output = clipped.output;
+			outputHeight = clipped.outputHeight;
+		}
+
 		const isFullscreen = isStdoutTty && outputHeight >= viewportRows;
 		const outputToRender = isFullscreen ? output : output + '\n';
 

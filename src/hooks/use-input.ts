@@ -223,10 +223,17 @@ const useInput = (inputHandler: Handler, options: Options = {}) => {
 			input = '';
 		}
 
-		// Strip escape prefix from broken/incomplete sequences that
-		// parseKeypress did not fully resolve (e.g. a flushed "\u001B[").
+		// A leading ESC that parseKeypress could not resolve is never printable
+		// text: it is a lone Escape, a Meta-modified printable key, or the remnant
+		// of an incomplete control sequence. Slicing off only the ESC (the old
+		// behavior) leaked the remaining bytes of a split arrow key, e.g. a
+		// flushed "\u001B[" followed by "A" arrived as the literal text "[A".
 		if (input.startsWith('\u{1B}')) {
-			input = input.slice(1);
+			const isMetaPrintable =
+				keypress.meta && !keypress.ctrl && keypress.name !== '';
+			// Meta+printable keeps the character after its leading ESC byte(s);
+			// a lone Escape or unresolvable control sequence yields no text.
+			input = isMetaPrintable ? input.replaceAll('\u{1B}', '') : '';
 		}
 
 		if (
@@ -256,15 +263,49 @@ const useInput = (inputHandler: Handler, options: Options = {}) => {
 		});
 	});
 
+	const handlePaste = useEffectEvent((text: string) => {
+		// Pasted content is delivered verbatim: it is real user input, never key
+		// noise, so it bypasses key parsing and the leading-ESC cleanup below.
+		const key: Key = {
+			upArrow: false,
+			downArrow: false,
+			leftArrow: false,
+			rightArrow: false,
+			pageDown: false,
+			pageUp: false,
+			home: false,
+			end: false,
+			return: false,
+			escape: false,
+			ctrl: false,
+			shift: false,
+			tab: false,
+			backspace: false,
+			delete: false,
+			meta: false,
+			super: false,
+			hyper: false,
+			capsLock: false,
+			numLock: false,
+		};
+
+		// @ts-expect-error Types require 5 arguments (fn, a, b, c, d) but only fn is needed at runtime.
+		reconciler.discreteUpdates(() => {
+			inputHandler(text, key);
+		});
+	});
+
 	useEffect(() => {
 		if (options.isActive === false) {
 			return;
 		}
 
 		internal_eventEmitter.on('input', handleData);
+		internal_eventEmitter.on('input-paste', handlePaste);
 
 		return () => {
 			internal_eventEmitter.removeListener('input', handleData);
+			internal_eventEmitter.removeListener('input-paste', handlePaste);
 		};
 	}, [options.isActive, internal_eventEmitter]);
 };

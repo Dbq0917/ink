@@ -300,6 +300,7 @@ const parseKeypresses = (input: string): ParsedInput => {
 export type InputParser = {
 	push: (chunk: string) => InputEvent[];
 	hasPendingEscape: () => boolean;
+	isPendingBareEscape: () => boolean;
 	flushPendingEscape: () => string | undefined;
 	reset: () => void;
 };
@@ -320,6 +321,15 @@ export const createInputParser = (): InputParser => {
 				pending.startsWith(escape) &&
 				!pending.startsWith(pasteStart) &&
 				pending !== '\u{1B}[200'
+			);
+		},
+		isPendingBareEscape() {
+			// A lone ESC (or a doubled ESC for Meta+Escape) is a complete key once
+			// flushed. Anything longer already introduces a control introducer (`[`
+			// or `O`), so it is an incomplete control sequence, not typed text.
+			return (
+				pending.length > 0 &&
+				[...pending].every(character => character === escape)
 			);
 		},
 		flushPendingEscape() {

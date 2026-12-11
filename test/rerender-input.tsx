@@ -32,7 +32,7 @@ test('rerender() keeps a pending Escape keypress', async (t: TestContext) => {
 		});
 		emitReadable(stdin, '\u{1B}');
 		app.rerender(<Example label="b" />);
-		await clock.tickAsync(20);
+		await clock.tickAsync(120);
 		t.assert.deepStrictEqual(keys, ['escape']);
 	} finally {
 		clock.uninstall();

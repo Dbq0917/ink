@@ -5,8 +5,23 @@ import {render, useInput, useApp} from '../../src/index.js';
 function UserInput({test}: {readonly test: string | undefined}) {
 	const {exit} = useApp();
 	const rapidDownArrowCountRef = React.useRef(0);
+	const splitArrowTextRef = React.useRef('');
+	const splitUpArrowCountRef = React.useRef(0);
 
 	React.useEffect(() => {
+		if (test === 'splitArrowAcrossFlush') {
+			// Fail the run if the slow suffix has not been reconciled in time.
+			const timer = setTimeout(() => {
+				throw new Error(
+					`Expected an up arrow with no text, got ${splitUpArrowCountRef.current} arrows and text ${JSON.stringify(splitArrowTextRef.current)}`,
+				);
+			}, 6000);
+
+			return () => {
+				clearTimeout(timer);
+			};
+		}
+
 		if (test !== 'rapidArrowsEnter') {
 			return;
 		}
@@ -23,6 +38,29 @@ function UserInput({test}: {readonly test: string | undefined}) {
 	}, [test]);
 
 	useInput((input, key) => {
+		if (test === 'splitArrowAcrossFlush') {
+			if (!key.upArrow) {
+				if (input !== '') {
+					splitArrowTextRef.current += input;
+					throw new Error(
+						`Arrow fragments leaked as text: ${JSON.stringify(input)}`,
+					);
+				}
+
+				return;
+			}
+
+			splitUpArrowCountRef.current += 1;
+			if (
+				splitUpArrowCountRef.current === 2 &&
+				splitArrowTextRef.current === ''
+			) {
+				exit();
+			}
+
+			return;
+		}
+
 		if (test === 'ctrlSpace' && input === ' ' && key.ctrl && !key.meta) {
 			exit();
 			return;
@@ -118,13 +156,26 @@ function UserInput({test}: {readonly test: string | undefined}) {
 			return;
 		}
 
-		if (test === 'escapeBracketPrefix' && input === '[' && !key.meta) {
-			exit();
+		if (test === 'escapeBracketPrefix') {
+			// A flushed, incomplete CSI prefix (`ESC[`) must not deliver text.
+			// The fixture exits on its own timer instead of relying on input.
+			if (input !== '' || key.meta) {
+				throw new Error(
+					`Expected no text from ESC[, got ${JSON.stringify(input)}`,
+				);
+			}
+
 			return;
 		}
 
-		if (test === 'metaUpperO' && input === 'O' && key.meta) {
-			exit();
+		if (test === 'metaUpperO') {
+			// `ESC O` is an incomplete SS3 function-key prefix, not Meta+O.
+			if (input !== '' || key.meta) {
+				throw new Error(
+					`Expected no text from ESC O, got ${JSON.stringify(input)}`,
+				);
+			}
+
 			return;
 		}
 
@@ -264,7 +315,18 @@ function UserInput({test}: {readonly test: string | undefined}) {
 
 	React.useEffect(() => {
 		process.stdout.write('__READY__');
-	}, []);
+
+		// These cases deliver no input by design, so they cannot exit from the
+		// input handler. Leave enough time for the pending-flush timer to fire.
+		if (test !== 'escapeBracketPrefix' && test !== 'metaUpperO') {
+			return;
+		}
+
+		const timer = setTimeout(exit, 300);
+		return () => {
+			clearTimeout(timer);
+		};
+	}, [exit, test]);
 
 	return null;
 }

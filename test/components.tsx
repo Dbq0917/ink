@@ -1299,7 +1299,7 @@ test('clear pending input parser state when swapping components that use useInpu
 			queueMicrotask(resolve);
 		});
 
-		await clock.tickAsync(20);
+		await clock.tickAsync(120);
 
 		t.assert.deepStrictEqual(receivedInputs, []);
 	} finally {
